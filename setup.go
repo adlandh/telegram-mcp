@@ -190,7 +190,7 @@ func setupCode(ctx context.Context, sent *tg.AuthSentCode, eligible time.Time, r
 		switch wait := eligible.Sub(now()); {
 		case code == "":
 			stage, message = "display input instructions", "Enter a login code, resend, or press Ctrl+C to exit."
-		case code != "resend":
+		case !strings.EqualFold(code, "resend"):
 			return code, false, nil
 		case !available:
 			stage, message = "display resend instructions", noResendPath
@@ -336,6 +336,8 @@ func codeDelivery(kind tg.AuthSentCodeTypeClass) (string, error) {
 		return "SMS containing a phrase (enter the whole phrase)", nil
 	case *tg.AuthSentCodeTypeCall:
 		return "a voice call (enter the spoken code)", nil
+	case *tg.AuthSentCodeTypeFragmentSMS:
+		return "Fragment SMS (open fragment.com with the wallet that owns your anonymous number)", nil
 	default:
 		return "", fmt.Errorf("unsupported Telegram code delivery type %T; check your account in an official Telegram client", kind)
 	}

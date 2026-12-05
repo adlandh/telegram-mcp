@@ -115,6 +115,18 @@ func TestSetupLogin(t *testing.T) {
 		{"unsupported delivery", func(c *loginClient) {
 			c.replies[0].code = &tg.AuthSentCode{PhoneCodeHash: "secret-hash", Type: &tg.AuthSentCodeTypeEmailCode{EmailPattern: "secret-email"}}
 		}, nil, "official Telegram client", []string{"status", "send:secret-phone"}},
+		{"firebase delivery", func(c *loginClient) {
+			c.replies[0].code = &tg.AuthSentCode{PhoneCodeHash: "secret-hash", Type: &tg.AuthSentCodeTypeFirebaseSMS{}}
+		}, nil, "official Telegram client", []string{"status", "send:secret-phone"}},
+		{"flash call delivery", func(c *loginClient) {
+			c.replies[0].code = &tg.AuthSentCode{PhoneCodeHash: "secret-hash", Type: &tg.AuthSentCodeTypeFlashCall{Pattern: "secret-pattern"}}
+		}, nil, "official Telegram client", []string{"status", "send:secret-phone"}},
+		{"missed call delivery", func(c *loginClient) {
+			c.replies[0].code = &tg.AuthSentCode{PhoneCodeHash: "secret-hash", Type: &tg.AuthSentCodeTypeMissedCall{Prefix: "secret-prefix", Length: 4}}
+		}, nil, "official Telegram client", []string{"status", "send:secret-phone"}},
+		{"email setup required", func(c *loginClient) {
+			c.replies[0].code = &tg.AuthSentCode{PhoneCodeHash: "secret-hash", Type: &tg.AuthSentCodeTypeSetUpEmailRequired{}}
+		}, nil, "official Telegram client", []string{"status", "send:secret-phone"}},
 		{"flood wait", func(c *loginClient) { c.replies[0].err = tgerr.New(420, "FLOOD_WAIT_30") }, nil, "retry after 30s", []string{"status", "send:secret-phone"}},
 		{"invalid code", func(c *loginClient) { c.signErr = []error{tgerr.New(400, "PHONE_CODE_INVALID")} }, []string{"secret-typo", "secret-code"}, "", []string{"status", "send:secret-phone", "signin:secret-phone:secret-typo:secret-hash", "signin:secret-phone:secret-code:secret-hash"}},
 		{"expired code", func(c *loginClient) { c.signErr = []error{tgerr.New(400, "PHONE_CODE_EXPIRED")} }, []string{"secret-code"}, "PHONE_CODE_EXPIRED", []string{"status", "send:secret-phone", "signin:secret-phone:secret-code:secret-hash"}},
@@ -211,6 +223,60 @@ func TestSetupResend(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), "Wait 30s") || !strings.Contains(out.String(), "Wait 10s") {
 				t.Fatalf("missing timeout guidance: %s", &out)
+			}
+		})
+	}
+}
+
+func TestSetupResendIsCaseInsensitive(t *testing.T) {
+	for _, word := range []string{"Resend", "RESEND"} {
+		t.Run(word, func(t *testing.T) {
+			first := sentCode("hash1")
+			first.SetNextType(&tg.AuthCodeTypeSMS{})
+			client := &loginClient{replies: []codeReply{{code: first}, {code: &tg.AuthSentCodeSuccess{Authorization: &tg.AuthAuthorization{}}}}}
+			read := func(context.Context, string, bool) (string, error) { return word, nil }
+			if err := setupLogin(t.Context(), client, "phone", read, &bytes.Buffer{}, time.Now); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(client.calls, []string{"status", "send:phone", "resend:phone:hash1"}) {
+				t.Fatalf("calls = %v", client.calls)
+			}
+		})
+	}
+}
+
+func TestSetupResendVariantRespectsEligibility(t *testing.T) {
+	for _, tt := range []struct {
+		name, word, want string
+		next             bool
+		count            int
+	}{
+		{"before timeout", "Resend", "Wait 30s", true, 1},
+		{"no next method", "RESEND", noResendPath, false, 2}, // once as the initial hint
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first := sentCode("hash1")
+			first.SetTimeout(30)
+			if tt.next {
+				first.SetNextType(&tg.AuthCodeTypeSMS{})
+			}
+			client := &loginClient{replies: []codeReply{{code: first}}}
+			inputs := []string{tt.word, "code"}
+			read := func(context.Context, string, bool) (string, error) {
+				input := inputs[0]
+				inputs = inputs[1:]
+				return input, nil
+			}
+			var out bytes.Buffer
+			now := time.Unix(0, 0)
+			if err := setupLogin(t.Context(), client, "phone", read, &out, func() time.Time { return now }); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"status", "send:phone", "signin:phone:code:hash1"}; !slices.Equal(client.calls, want) {
+				t.Fatalf("calls = %v, want %v", client.calls, want)
+			}
+			if got := strings.Count(out.String(), tt.want); got != tt.count {
+				t.Fatalf("%q printed %d times, want %d: %s", tt.want, got, tt.count, &out)
 			}
 		})
 	}
@@ -405,6 +471,7 @@ func TestSetupDeliveryChannels(t *testing.T) {
 		{"word", &tg.AuthSentCodeTypeSMSWord{}, "hello", "SMS containing a word"},
 		{"phrase", &tg.AuthSentCodeTypeSMSPhrase{}, "hello  world", "SMS containing a phrase"},
 		{"call", &tg.AuthSentCodeTypeCall{}, "12345", "voice call"},
+		{"fragment", &tg.AuthSentCodeTypeFragmentSMS{URL: "https://fragment.com/login"}, "12345", "Fragment"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &loginClient{replies: []codeReply{{code: &tg.AuthSentCode{PhoneCodeHash: "hash", Type: tt.kind}}}}
