@@ -159,3 +159,34 @@ A full `download_media` of a document SHALL succeed only when the bytes written 
 
 - **WHEN** `get_thumbnail` saves a document preview whose bytes differ from the full document's reported size
 - **THEN** the preview is saved successfully
+
+### Requirement: Preview transfer completeness
+
+When a preview's exact byte size is known from its size metadata, `get_thumbnail` and `view_thumbnail` SHALL verify that the transfer delivered exactly that many bytes. A short or overlong transfer SHALL fail: `get_thumbnail` SHALL remove the partial file and return an error, and `view_thumbnail` SHALL return an error without image content. Previews whose metadata gives only an upper-bound byte count, and previews served from embedded inline data, SHALL NOT be rejected for byte-count variance.
+
+#### Scenario: Truncated thumbnail file fails and is cleaned up
+
+- **WHEN** a preview with a known exact size of 18000 bytes transfers only 9000 bytes before the stream ends
+- **THEN** `get_thumbnail` returns an error reporting the incomplete transfer
+- **AND** no partial file remains in the download directory
+
+#### Scenario: Truncated inline preview returns no image
+
+- **WHEN** the same short transfer happens during `view_thumbnail`
+- **THEN** the tool returns an error and no image content
+
+#### Scenario: Overlong exact-size preview fails
+
+- **WHEN** a preview with a known exact size of 3 bytes transfers 5 bytes
+- **THEN** `get_thumbnail` returns an error and leaves no file
+- **AND** `view_thumbnail` returns an error without image content
+
+#### Scenario: Upper-bound preview size is not treated as exact
+
+- **WHEN** a preview's size metadata reports an upper-bound byte count and the transfer delivers fewer bytes than that bound
+- **THEN** the preview is accepted without a completeness error
+
+#### Scenario: Embedded previews are unaffected
+
+- **WHEN** a preview is served from embedded cached or stripped thumbnail data
+- **THEN** it is returned without a network transfer and without a completeness error

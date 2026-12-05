@@ -411,3 +411,18 @@ Messages in the chat with Telegram's official service account (user ID `777000`)
 
 - **WHEN** a caller reads a message containing `Login code: 12345` from any other chat
 - **THEN** the text is returned unchanged
+
+### Requirement: Explain empty dialog lists
+
+When `list_dialogs` selects no dialogs, it SHALL return explanatory empty text in the same style as `list_folder_dialogs`, not a bare zero-count header. An empty selection SHALL remain a successful result, distinguishable from an error.
+
+#### Scenario: Empty main list
+
+- **WHEN** the account's main dialog list is empty and a caller invokes `list_dialogs`
+- **THEN** the tool returns explanatory empty text consistent with the folder tool's empty result
+- **AND** the result is a success, not an error
+
+#### Scenario: Empty archived list
+
+- **WHEN** a caller invokes `list_dialogs` with `archived=true` and no archived dialogs exist
+- **THEN** the tool returns the same style of explanatory empty text
