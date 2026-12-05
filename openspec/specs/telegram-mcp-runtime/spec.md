@@ -107,9 +107,9 @@ Optional settings SHALL default to `TELEGRAM_SESSION_PATH=~/.telegram-mcp/sessio
 
 The setup command SHALL authenticate an existing Telegram user account, requesting a login code and a 2FA password when required, with hidden terminal input. It SHALL persist the session with owner-only 0600 file permissions and SHALL NOT persist login codes or 2FA passwords as configuration. Subsequent serving SHALL reuse the session without consuming MCP stdin for login prompts. Missing or unauthorized sessions SHALL produce an instruction to run setup. Automatic new-account registration SHALL NOT occur.
 
-Before requesting a code, setup SHALL describe Telegram's reported delivery method on stderr, distinguishing an in-app service notification, SMS (including word or phrase), voice call, and other delivery types. It SHALL NOT equate a successful code request with confirmed receipt. Delivery types requiring an unimplemented authentication flow SHALL produce an actionable explanation instead of a generic code prompt. Sensitive response payloads, code hashes, login codes, passwords, and full phone numbers SHALL NOT appear in diagnostics.
+Before requesting a code, setup SHALL describe Telegram's reported delivery method on stderr, distinguishing an in-app service notification, SMS (including word or phrase), voice call, Fragment SMS, and other delivery types. Delivery types whose code is entered as a phone login code — including Fragment SMS — SHALL reach the normal hidden code prompt. It SHALL NOT equate a successful code request with confirmed receipt. Delivery types requiring an unimplemented authentication flow SHALL produce an actionable explanation instead of a generic code prompt. Sensitive response payloads, code hashes, login codes, passwords, and full phone numbers SHALL NOT appear in diagnostics.
 
-At a supported code prompt, setup SHALL accept `resend` as an explicit recovery action. It SHALL request another code only when Telegram supplies a next delivery method and the server-provided timeout has elapsed. An early request SHALL report the remaining wait without issuing a resend RPC; an absent timeout SHALL impose no additional local delay. Without a next method, setup SHALL explain that retry is unavailable and SHALL NOT request another code. Each successful resend SHALL replace the active delivery metadata and code hash; subsequent login SHALL use the newest hash. Setup SHALL NOT force SMS delivery or automatically loop on errors. When Telegram rejects an entered login code as invalid, setup SHALL prompt for the code again using the current code hash without requesting another code; when the 2FA password is incorrect, setup SHALL prompt for the password again. Expired codes and all other failures SHALL still terminate the attempt. Telegram rate limits and unsupported responses SHALL terminate the attempt with an actionable error and no false success message.
+At a supported code prompt, setup SHALL accept `resend` as an explicit recovery action, matched case-insensitively so that letter-case variants do not consume a sign-in attempt. It SHALL request another code only when Telegram supplies a next delivery method and the server-provided timeout has elapsed. An early request SHALL report the remaining wait without issuing a resend RPC; an absent timeout SHALL impose no additional local delay. Without a next method, setup SHALL explain that retry is unavailable and SHALL NOT request another code. Each successful resend SHALL replace the active delivery metadata and code hash; subsequent login SHALL use the newest hash. Setup SHALL NOT force SMS delivery or automatically loop on errors. When Telegram rejects an entered login code as invalid, setup SHALL prompt for the code again using the current code hash without requesting another code; when the 2FA password is incorrect, setup SHALL prompt for the password again. Expired codes and all other failures SHALL still terminate the attempt. Telegram rate limits and unsupported responses SHALL terminate the attempt with an actionable error and no false success message.
 
 Setup SHALL also provide a code-free `setup qr` alternative that renders a QR login token on stderr for confirmation in the phone app's device-scan flow. QR login SHALL require no phone number and SHALL persist the same reusable session with identical permissions and success behavior. An expired token SHALL refresh with a new rendering while setup keeps waiting. A confirmed scan on a 2FA-protected account SHALL request the 2FA password with hidden terminal input and complete authorization the same way as the code flow. QR export or import failures, including rate limits, SHALL terminate the attempt with an actionable error and no session-saved message. All diagnostics SHALL stay on stderr and stdout SHALL remain empty.
 
@@ -131,15 +131,27 @@ Setup SHALL also provide a code-free `setup qr` alternative that renders a QR lo
 
 #### Scenario: Delivery channel is visible
 
-- **WHEN** Telegram reports in-app, SMS, or voice-call delivery
+- **WHEN** Telegram reports in-app, SMS, voice-call, or Fragment-SMS delivery
 - **THEN** setup identifies that channel on stderr before hidden code input
 - **AND** it does not claim that the user has received the code
 
+#### Scenario: Fragment-delivered code reaches the code prompt
+
+- **WHEN** Telegram reports code delivery by Fragment SMS
+- **THEN** setup describes the channel and prompts for the code with hidden input
+- **AND** entering the delivered code completes sign-in like any other supported delivery
+
 #### Scenario: Unsupported delivery does not wait for an unusable code
 
-- **WHEN** Telegram requests an unsupported delivery flow or returns an unknown delivery type
+- **WHEN** Telegram requests a delivery flow that does not yield an enterable code (such as flash call, missed call, required email setup, an email code that needs email verification sign-in, or Firebase SMS that needs device attestation) or returns an unknown delivery type
 - **THEN** setup explains the limitation and suggests checking the account in an official Telegram client
 - **AND** it does not display a generic login-code prompt or dump the response payload
+
+#### Scenario: Resend is case-insensitive
+
+- **WHEN** the user enters `Resend`, `RESEND`, or any other letter-case variant of `resend` at the code prompt
+- **THEN** setup treats it as the resend recovery action, not as a login code
+- **AND** no sign-in attempt is consumed by the variant
 
 #### Scenario: Retry waits for Telegram eligibility
 

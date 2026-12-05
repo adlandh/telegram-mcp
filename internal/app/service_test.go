@@ -406,6 +406,21 @@ func TestUnreadOnlyDialogs(t *testing.T) {
 	}
 }
 
+func TestEmptyDialogListIsExplained(t *testing.T) {
+	f := &fakeTelegram{}
+	s := New(f, 200, time.Minute)
+	for _, a := range []Arguments{{}, {Archived: true}, {UnreadOnly: true}} {
+		got, err := s.Execute(t.Context(), "list_dialogs", a)
+		if err != nil || got != "(no dialogs)" {
+			t.Fatalf("empty list_dialogs %+v: %q, %v", a, got, err)
+		}
+	}
+	f.folderErr = errors.New("unavailable")
+	if got, err := s.Execute(t.Context(), "list_dialogs", Arguments{}); err == nil || got != "" {
+		t.Fatalf("failure masked as empty list: %q, %v", got, err)
+	}
+}
+
 func TestGetMe(t *testing.T) {
 	f := &fakeTelegram{self: domain.Chat{ID: "42", Title: "Ann Lee", Username: "@annlee", Type: "User"}}
 	s := New(f, 200, time.Minute)

@@ -226,6 +226,10 @@ func (s *Service) dialogs(ctx context.Context, _ string, a Arguments) (string, e
 		return "", fmt.Errorf("list dialogs: %w", err)
 	}
 
+	if len(chats) == 0 {
+		return "(no dialogs)", nil
+	}
+
 	return formatDialogs(chats), nil
 }
 
