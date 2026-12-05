@@ -176,6 +176,10 @@ func fileFor(m *tg.Message, preview bool) (mediaFile, error) {
 	file.size = photoBytes(size)
 	if preview {
 		file.name = "thumb.jpg"
+		// Only PhotoSize carries an exact byte count; progressive sizes are upper bounds.
+		if s, ok := size.(*tg.PhotoSize); ok {
+			file.exact = int64(s.Size)
+		}
 	}
 
 	err = file.load(size, location)
@@ -275,7 +279,7 @@ func (c *Client) Download(ctx context.Context, chat string, id int, preview bool
 }
 
 func (c *Client) Preview(ctx context.Context, chat string, id int, maxBytes int64) (domain.Image, error) {
-	_, _, stream, err := c.media(ctx, chat, id, true, maxBytes)
+	_, exact, stream, err := c.media(ctx, chat, id, true, maxBytes)
 	if err != nil {
 		return domain.Image{}, err
 	}
@@ -283,6 +287,10 @@ func (c *Client) Preview(ctx context.Context, chat string, id int, maxBytes int6
 	var buf bytes.Buffer
 	if err := stream(&cappedWriter{writer: &buf, limit: maxBytes}); err != nil {
 		return domain.Image{}, fmt.Errorf("download failed: %w", err)
+	}
+
+	if exact > 0 && int64(buf.Len()) != exact {
+		return domain.Image{}, fmt.Errorf("download incomplete: got %d of %d bytes", buf.Len(), exact)
 	}
 
 	mime := http.DetectContentType(buf.Bytes())

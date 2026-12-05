@@ -313,12 +313,23 @@ func TestMediaMetadataAndPreview(t *testing.T) {
 		t.Fatalf("bad metadata: %+v", r)
 	}
 	f, err := fileFor(m, true)
-	if err != nil || f.size != 18000 || f.location.(*tg.InputDocumentFileLocation).ThumbSize != "m" {
+	if err != nil || f.size != 18000 || f.exact != 18000 || f.location.(*tg.InputDocumentFileLocation).ThumbSize != "m" {
 		t.Fatalf("preview downloads full file: %+v, %v", f, err)
 	}
 	f, err = fileFor(m, false)
-	if err != nil || f.size != 1<<30 || f.location.(*tg.InputDocumentFileLocation).ThumbSize != "" {
+	if err != nil || f.size != 1<<30 || f.exact != 1<<30 || f.location.(*tg.InputDocumentFileLocation).ThumbSize != "" {
 		t.Fatalf("document: %+v, %v", f, err)
+	}
+	// Only PhotoSize metadata is exact; bounds and inline data must not be checked.
+	for name, thumb := range map[string]tg.PhotoSizeClass{
+		"progressive": &tg.PhotoSizeProgressive{Type: "m", W: 320, H: 320, Sizes: []int{3, 10}},
+		"cached":      &tg.PhotoCachedSize{Type: "s", W: 90, H: 90, Bytes: []byte("thumb")},
+		"stripped":    &tg.PhotoStrippedSize{Type: "i", Bytes: []byte{1, 8, 8, 0xaa}},
+	} {
+		f, err = fileFor(&tg.Message{Media: &tg.MessageMediaDocument{Document: pdfDoc(1<<30, thumb)}}, true)
+		if err != nil || f.exact != 0 {
+			t.Fatalf("%s preview: exact %d, %v", name, f.exact, err)
+		}
 	}
 	photo := &tg.Message{Media: &tg.MessageMediaPhoto{Photo: &tg.Photo{Sizes: []tg.PhotoSizeClass{&tg.PhotoSize{Type: "x", W: 1280, H: 720, Size: 999999}, &tg.PhotoSize{Type: "m", W: 320, H: 180, Size: 9000}}}}}
 	f, err = fileFor(photo, true)
@@ -483,6 +494,38 @@ func TestPreviewReturnsImageInMemory(t *testing.T) {
 				t.Fatalf("preview: %q, %v, fetched %d", img.MIME, err, *fetched)
 			}
 		})
+	}
+}
+
+func TestPreviewRejectsTruncatedExactSize(t *testing.T) {
+	// The fake RPC returns 5 bytes, then EOF: short of 10, past 3.
+	for name, size := range map[string]int{"truncated": 10, "overlong": 3} {
+		t.Run(name, func(t *testing.T) {
+			thumb := &tg.PhotoSize{Type: "m", W: 320, H: 320, Size: size}
+			dir := t.TempDir()
+			c, _ := downloadClient(t, dir, pdfDoc(1<<30, thumb), false, false)
+			if f, err := c.Download(t.Context(), "chan", 3, true, 0); err == nil || !strings.Contains(err.Error(), "incomplete") {
+				t.Fatalf("thumbnail: %+v, %v", f, err)
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+				t.Fatalf("partial files left: %v", entries)
+			}
+			if img, err := c.Preview(t.Context(), "chan", 3, 0); err == nil || img.Data != nil || !strings.Contains(err.Error(), "incomplete") {
+				t.Fatalf("preview: %q, %v", img.MIME, err)
+			}
+		})
+	}
+}
+
+func TestProgressivePreviewSizeIsUpperBound(t *testing.T) {
+	thumb := &tg.PhotoSizeProgressive{Type: "m", W: 320, H: 320, Sizes: []int{3, 10}} // 10 is a bound; 5 bytes arrive
+	c, _ := downloadClient(t, t.TempDir(), pdfDoc(1<<30, thumb), false, false)
+	if f, err := c.Download(t.Context(), "chan", 3, true, 0); err != nil || f.Bytes != 5 {
+		t.Fatalf("progressive thumbnail: %+v, %v", f, err)
+	}
+	// The fake payload is not an image, so Preview still fails, but never on byte count.
+	if _, err := c.Preview(t.Context(), "chan", 3, 0); err != nil && strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("progressive preview treated as exact: %v", err)
 	}
 }
 
