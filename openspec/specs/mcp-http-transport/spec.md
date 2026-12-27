@@ -23,7 +23,7 @@ The command `telegram-mcp http` SHALL serve MCP over the Streamable HTTP transpo
 #### Scenario: HTTP mode serves the tool catalog
 
 - **WHEN** `telegram-mcp http` runs with a valid token and an authorized session
-- **THEN** an authenticated MCP client connecting to `/mcp` can initialize and list the same 15 tools as over stdio
+- **THEN** an authenticated MCP client connecting to `/mcp` can initialize and list the same 17 tools as over stdio
 
 #### Scenario: Extra HTTP arguments are rejected
 
@@ -130,3 +130,36 @@ The HTTP listener SHALL close a connection whose request body is not fully recei
 
 - **WHEN** an authenticated tool call runs longer than the body deadline after its request body was received
 - **THEN** the call completes and its response is delivered
+
+### Requirement: HTTP tool call cancellation
+
+In HTTP mode, a running tool call SHALL be cancelled when the client closes the connection carrying that call, or when the client sends an MCP `notifications/cancelled` message for its request ID in the same MCP session. Cancellation SHALL reach the Telegram operation, and incomplete download files SHALL be cleaned up as for any other cancelled call.
+
+#### Scenario: Client disconnect cancels the call
+
+- **WHEN** a client closes its HTTP connection while its tool call is blocked in a Telegram operation
+- **THEN** the Telegram operation receives cancellation
+
+#### Scenario: Cancellation notification cancels the call
+
+- **WHEN** an authenticated client sends `notifications/cancelled` with the ID of its running tool call and the same `Mcp-Session-Id`
+- **THEN** the Telegram operation receives cancellation
+
+#### Scenario: Cancellation does not cross sessions
+
+- **WHEN** a client sends `notifications/cancelled` with a request ID that is in use only by a tool call in another MCP session
+- **THEN** that tool call keeps running
+
+### Requirement: No standalone server event stream
+
+The HTTP endpoint SHALL NOT offer a standalone server-to-client event stream. An authenticated `GET` request to `/mcp` SHALL receive `405 Method Not Allowed`. Tool results SHALL be delivered in the response to the `POST` request that carried the call.
+
+#### Scenario: GET is not supported
+
+- **WHEN** an authenticated client sends `GET /mcp` with `Accept: text/event-stream`
+- **THEN** the server responds `405`
+
+#### Scenario: Unauthenticated GET reveals nothing
+
+- **WHEN** a client sends `GET /mcp` without a valid bearer token
+- **THEN** the server responds `401`
