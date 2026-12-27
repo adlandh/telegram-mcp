@@ -8,19 +8,13 @@ An MCP server for reading and searching chats, groups, and channels visible to *
 
 [Get started](#getting-started) · [Connect a client](#client-setup) · [HTTP hosting](#http-access) · [Configuration](#configuration) · [Tools](#tools)
 
-### A tool call
+### What you can ask
 
-After setup, ask your MCP client to call `fetch_since`:
+After setup, ask your MCP client in plain words:
 
-```json
-{
-  "groupUrl": "@channel_username",
-  "sinceId": 1234,
-  "limit": 50
-}
-```
-
-It returns the earliest messages after `sinceId`; pass the returned `maxId` as the next cursor.
+- "What's unread in @channel_username? Summarize it." (`read_messages`)
+- "Find messages about the release date across my chats." (`global_search`)
+- "Draft a reply to the last message in @username, but don't send it." (`save_draft`)
 
 ## Getting started
 
@@ -28,39 +22,62 @@ Requires Go 1.26+ and an existing Telegram account.
 
 1. **Get API credentials.** Sign in at [my.telegram.org](https://my.telegram.org), open **API development tools**, register an application if needed, and copy **App api_id** to `TELEGRAM_API_ID` and **App api_hash** to `TELEGRAM_API_HASH`. Set `TELEGRAM_PHONE` to the account number with `+` and country code, e.g. `+491234567890`. See the [official guide](https://core.telegram.org/api/obtaining_api_id). Keep credentials private.
 
-2. **Load the environment.** `.env` is not loaded automatically; source it in your shell or process manager.
+2. **Install the binary.**
 
    ```sh
-   cp .env.example .env
+   go install github.com/adlandh/telegram-mcp@latest
+   ```
+
+   It is placed in `$(go env GOPATH)/bin` (or `GOBIN`, if set); add that directory to `PATH`.
+
+   Or build from source, and use `./bin/telegram-mcp` instead of `telegram-mcp` in the commands below:
+
+   ```sh
+   git clone https://github.com/adlandh/telegram-mcp.git
+   cd telegram-mcp
+   go build -o bin/telegram-mcp .
+   ```
+
+3. **Load the environment.** Create a file named `.env` with your values:
+
+   ```sh
+   TELEGRAM_API_ID=123456
+   TELEGRAM_API_HASH=your_32_character_api_hash
+   TELEGRAM_PHONE=+491234567890
+   ```
+
+   It is not loaded automatically; source it in your shell or process manager:
+
+   ```sh
    chmod 600 .env
-   # Set TELEGRAM_API_ID, TELEGRAM_API_HASH, and TELEGRAM_PHONE in .env.
    set -a
    . ./.env
    set +a
    ```
 
-3. **Build and authorize.** Run once in an interactive terminal:
+   Optional settings are listed in [`.env.example`](.env.example) and [Configuration](#configuration).
+
+4. **Authorize.** Run once in an interactive terminal:
 
    ```sh
-   go build -o bin/telegram-mcp .
-   ./bin/telegram-mcp setup
+   telegram-mcp setup
    ```
 
    Enter the login code and, if prompted, your two-step verification (2FA) password. Codes and passwords are hidden prompts, never configuration. In-app codes arrive in the Telegram service chat of your other sessions; SMS word/phrase codes must be entered in full.
 
    **No code:** enter `resend` to request the next delivery method once Telegram's displayed timeout has passed. Telegram controls delivery; repeated restarts cannot force SMS, and rate limits stop setup with a retry delay. See [Telegram authorization](https://core.telegram.org/api/auth#sending-a-verification-code).
 
-   **QR alternative:** run `./bin/telegram-mcp setup qr` and scan the code in the logged-in phone's Telegram app (Settings → Devices → Scan QR Code), then enter 2FA if prompted. No phone number or code is needed.
+   **QR alternative:** run `telegram-mcp setup qr` and scan the code in the logged-in phone's Telegram app (Settings → Devices → Scan QR Code), then enter 2FA if prompted. No phone number or code is needed.
 
    Setup saves the session to `TELEGRAM_SESSION_PATH` (default `~/.telegram-mcp/session.json`, mode `0600`).
 
-4. **Connect your client.** Shared `mcpServers` configuration:
+5. **Connect your client.** Shared `mcpServers` configuration; `command -v telegram-mcp` prints the path to use as `command` (after a source build, use the absolute path of `bin/telegram-mcp`):
 
    ```json
    {
      "mcpServers": {
        "telegram": {
-         "command": "/absolute/path/to/telegram-mcp/bin/telegram-mcp",
+         "command": "/absolute/path/to/telegram-mcp",
          "env": {
            "TELEGRAM_API_ID": "123456",
            "TELEGRAM_API_HASH": "your_32_character_api_hash"
@@ -86,7 +103,7 @@ Replace example paths, credentials, domain, and token; never commit them.
 Local:
 
 ```sh
-claude mcp add-json telegram -s user '{"type":"stdio","command":"/absolute/path/to/telegram-mcp/bin/telegram-mcp","env":{"TELEGRAM_API_ID":"123456","TELEGRAM_API_HASH":"${TELEGRAM_API_HASH}"}}'
+claude mcp add-json telegram -s user '{"type":"stdio","command":"/absolute/path/to/telegram-mcp","env":{"TELEGRAM_API_ID":"123456","TELEGRAM_API_HASH":"${TELEGRAM_API_HASH}"}}'
 ```
 
 Remote:
@@ -103,7 +120,12 @@ Check the connection with `/mcp`.
 
 Local: **Settings → Developer → Edit Config**, add the [shared JSON](#getting-started) to `claude_desktop_config.json`, and restart.
 
-Remote: **Customize → Connectors → Add custom connector**, URL `https://tg.example.com/mcp`, authentication **No sign-in**, request header `authorization` = `Bearer <token>`. The URL must be reachable from Anthropic's cloud. Request headers may not be available on every account ([docs](https://claude.com/docs/connectors/custom/add-unlisted#authenticate-with-request-headers)); otherwise use local setup or Claude Code.
+Remote: add a custom connector with the URL `https://tg.example.com/mcp`, which must be reachable from the public internet on port 443.
+
+- **Free, Pro, Max, Ultra:** [Customize → Connectors](https://claude.ai/customize/connectors) → **Add** → **Add custom connector**.
+- **Team, Enterprise:** an Owner adds it under [Organization settings → Connectors](https://claude.ai/admin-settings/connectors). The token is then shared by the whole organization, which gives every member access to your Telegram account.
+
+For authentication, choose **API key**, enter the token, and send it as **Authorization: Bearer**. If the dialog has no **API key** option, choose **No sign-in** and add the request header `authorization` = `Bearer <token>`. See the [connector docs](https://claude.com/docs/connectors/custom/add-unlisted#authenticate-with-request-headers).
 
 ### ChatGPT and Codex
 
@@ -113,7 +135,7 @@ Local:
 
 ```toml
 [mcp_servers.telegram]
-command = "/absolute/path/to/telegram-mcp/bin/telegram-mcp"
+command = "/absolute/path/to/telegram-mcp"
 env = { TELEGRAM_API_ID = "123456", TELEGRAM_API_HASH = "your_32_character_api_hash" }
 ```
 
@@ -136,7 +158,7 @@ Local:
 ```yaml
 mcp_servers:
   telegram:
-    command: "/absolute/path/to/telegram-mcp/bin/telegram-mcp"
+    command: "/absolute/path/to/telegram-mcp"
     env:
       TELEGRAM_API_ID: "123456"
       TELEGRAM_API_HASH: "your_32_character_api_hash"
@@ -158,14 +180,15 @@ After `setup`, `telegram-mcp http` serves Streamable HTTP at `http://TELEGRAM_MC
 
 ```sh
 export TELEGRAM_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"   # keep it; clients need it
-./bin/telegram-mcp http
+telegram-mcp http
 # serving MCP on http://127.0.0.1:8080/mcp
 ```
 
 - Every request needs `Authorization: Bearer <TELEGRAM_MCP_HTTP_TOKEN>`, otherwise `401`. The token grants all tools; protect it like the session.
 - Plain HTTP binds to loopback only (`127.0.0.1`, `[::1]`, `localhost`); publish through an HTTPS reverse proxy on the same host.
 - `download_media` and `get_thumbnail` save files on the server host; `view_thumbnail` returns the preview inline.
-- Run it under a process manager, e.g. systemd with `ExecStart=/path/to/bin/telegram-mcp http` and `EnvironmentFile=`.
+- Closing the connection cancels the running tool call. Set the proxy read timeout above `TELEGRAM_REQUEST_TIMEOUT` (default `5m`), or long downloads are cut off.
+- Run it under a process manager, e.g. systemd with `ExecStart=/absolute/path/to/telegram-mcp http` and `EnvironmentFile=`.
 
 Caddy example (TLS is automatic):
 
@@ -218,6 +241,8 @@ Keep `header_up Host`; without it the server rejects the public `Host` header wi
 | `view_thumbnail` | `groupUrl`, `messageId` | — |
 | `mark_read` | `groupUrl` | `messageId`: marks up to and including it; omitted marks the whole chat |
 | `save_draft` | `groupUrl`, `text` | — |
+
+**Paging and long texts:** to read further back, pass the returned `nextBeforeId` as `beforeId`. To get newer messages, pass the returned `maxId` as `sinceId` to `fetch_since`. `maxTextChars` shortens each message text and marks it `[truncated]`; `get_message` returns the full text.
 
 **Side effects are explicit:** only `mark_read` (advances the read cursor) and `save_draft` (replaces a chat's draft) change account state. `download_media` and `get_thumbnail` write local files; `view_thumbnail` writes none. Nothing sends, edits, or deletes messages or joins chats.
 
