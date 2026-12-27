@@ -64,8 +64,9 @@ func requireBearer(token string, next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, got, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		// RFC 6750 allows several spaces after the scheme.
 		// Hash both sides so the comparison is constant-time regardless of length.
-		sum := sha256.Sum256([]byte(got))
+		sum := sha256.Sum256([]byte(strings.TrimLeft(got, " ")))
 		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)

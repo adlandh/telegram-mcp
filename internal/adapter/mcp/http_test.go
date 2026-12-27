@@ -61,6 +61,7 @@ func TestHTTPHandler(t *testing.T) {
 		"no header":   {func(*http.Request) {}, http.StatusUnauthorized},
 		"basic":       {func(r *http.Request) { r.SetBasicAuth("u", token) }, http.StatusUnauthorized},
 		"wrong token": {func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+strings.ToUpper(token)) }, http.StatusUnauthorized},
+		"two spaces":  {func(r *http.Request) { r.Header.Set("Authorization", "Bearer  "+token) }, http.StatusOK},
 		"cross site": {func(r *http.Request) {
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set("Sec-Fetch-Site", "cross-site")
