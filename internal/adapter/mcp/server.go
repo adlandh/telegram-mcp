@@ -3,13 +3,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math"
 	"slices"
 
 	"github.com/adlandh/telegram-mcp/internal/app"
 	"github.com/adlandh/telegram-mcp/internal/domain"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 // Executor is the application's incoming port.
@@ -18,8 +20,8 @@ type Executor interface {
 	ViewThumbnail(context.Context, app.Arguments) (domain.Image, error)
 }
 
-func New(service Executor) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "telegram-user", Version: "1.0.0"}, nil)
+func New(service Executor) *server.MCPServer {
+	srv := server.NewMCPServer("telegram-user", "1.0.0", server.WithToolCapabilities(false), server.WithInputSchemaValidation())
 
 	for _, def := range []struct {
 		name, description  string
@@ -49,36 +51,33 @@ func New(service Executor) *mcp.Server {
 			properties[key] = property(key)
 		}
 
-		schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
-		if len(def.required) > 0 {
-			schema["required"] = def.required
-		}
+		tool := mcp.Tool{Name: def.name, Description: def.description,
+			InputSchema: mcp.ToolInputSchema{Type: "object", Properties: properties, Required: def.required, AdditionalProperties: false},
+			Annotations: mcp.ToolAnnotation{ReadOnlyHint: new(def.readOnly), IdempotentHint: new(def.name == "mark_read" || def.name == "save_draft"), DestructiveHint: new(def.name == "save_draft"), OpenWorldHint: new(true)}}
 
-		mcp.AddTool(server, &mcp.Tool{Name: def.name, Description: def.description, InputSchema: schema,
-			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: def.readOnly, IdempotentHint: def.name == "mark_read" || def.name == "save_draft", DestructiveHint: new(def.name == "save_draft"), OpenWorldHint: new(true)}},
-			func(ctx context.Context, _ *mcp.CallToolRequest, args app.Arguments) (*mcp.CallToolResult, any, error) {
-				if def.name == "view_thumbnail" {
-					img, err := service.ViewThumbnail(ctx, args)
-					if err != nil {
-						return nil, nil, fmt.Errorf("%s: %w", def.name, err)
-					}
-
-					return &mcp.CallToolResult{Content: []mcp.Content{
-						&mcp.ImageContent{Data: img.Data, MIMEType: img.MIME},
-						&mcp.TextContent{Text: fmt.Sprintf("Preview: %s, %.1f KB", img.MIME, float64(len(img.Data))/1024)},
-					}}, nil, nil
-				}
-
-				text, err := service.Execute(ctx, def.name, args)
+		srv.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, args app.Arguments) (*mcp.CallToolResult, error) {
+			if def.name == "view_thumbnail" {
+				img, err := service.ViewThumbnail(ctx, args)
 				if err != nil {
-					return nil, nil, fmt.Errorf("%s: %w", def.name, err)
+					return mcp.NewToolResultErrorFromErr(def.name, err), nil
 				}
 
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
-			})
+				return &mcp.CallToolResult{Content: []mcp.Content{
+					mcp.NewImageContent(base64.StdEncoding.EncodeToString(img.Data), img.MIME),
+					mcp.NewTextContent(fmt.Sprintf("Preview: %s, %.1f KB", img.MIME, float64(len(img.Data))/1024)),
+				}}, nil
+			}
+
+			text, err := service.Execute(ctx, def.name, args)
+			if err != nil {
+				return mcp.NewToolResultErrorFromErr(def.name, err), nil
+			}
+
+			return mcp.NewToolResultText(text), nil
+		}))
 	}
 
-	return server
+	return srv
 }
 
 // property returns the JSON schema of a tool argument.

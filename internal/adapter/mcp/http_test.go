@@ -13,28 +13,31 @@ import (
 	"time"
 
 	"github.com/adlandh/telegram-mcp/internal/app"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
-type bearer struct{ token string }
+const (
+	token      = "0123456789abcdef0123456789abcdef"
+	initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+)
 
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.token)
-	return http.DefaultTransport.RoundTrip(r)
+func connectHTTP(t *testing.T, srv *httptest.Server) session {
+	t.Helper()
+	c, err := client.NewStreamableHttpClient(srv.URL+"/mcp", transport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + token}))
+	return connect(t, c, err)
 }
 
 func TestHTTPHandler(t *testing.T) {
-	const token = "0123456789abcdef0123456789abcdef"
 	calls := 0
-	handler, _ := HTTPHandler(t.Context(), New(executorFunc(func(_ context.Context, name string, _ app.Arguments) (string, error) {
+	handler, _ := HTTPHandler(New(executorFunc(func(_ context.Context, name string, _ app.Arguments) (string, error) {
 		calls++
 		return name, nil
 	})), token)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	endpoint := srv.URL + "/mcp"
-	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
 	post := func(t *testing.T, edit func(*http.Request)) int {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(initialize))
@@ -66,6 +69,11 @@ func TestHTTPHandler(t *testing.T) {
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Host = "tg.example.com"
 		}, http.StatusForbidden},
+		"event stream": {func(r *http.Request) {
+			r.Method = http.MethodGet
+			r.Header.Set("Authorization", "Bearer "+token)
+		}, http.StatusMethodNotAllowed},
+		"unauthenticated event stream": {func(r *http.Request) { r.Method = http.MethodGet }, http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := post(t, tt.edit); got != tt.want {
@@ -77,77 +85,109 @@ func TestHTTPHandler(t *testing.T) {
 		t.Fatalf("rejected requests reached the executor %d times", calls)
 	}
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	tools, err := cs.ListTools(t.Context(), nil)
+	cs := connectHTTP(t, srv)
+	tools, err := cs.ListTools(t.Context(), mcp.ListToolsRequest{})
 	if err != nil || len(tools.Tools) != 17 {
 		t.Fatalf("tools: %v, %v", tools, err)
 	}
-	r, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
-	if err != nil || r.IsError || r.Content[0].(*mcp.TextContent).Text != "list_folders" || calls != 1 {
+	r, err := cs.call(t.Context(), "list_folders", map[string]any{})
+	if err != nil || r.IsError || r.Content[0].(mcp.TextContent).Text != "list_folders" || calls != 1 {
 		t.Fatalf("call: %+v, %v, calls=%d", r, err, calls)
 	}
 }
 
-func TestHTTPHandlerShutdownCancelsAndDrainsCalls(t *testing.T) {
-	const token = "0123456789abcdef0123456789abcdef"
-	life, stop := context.WithCancel(t.Context())
-	started := make(chan struct{})
-	var cancelled, cleaned atomic.Bool
-	handler, wait := HTTPHandler(life, New(executorFunc(func(ctx context.Context, _ string, _ app.Arguments) (string, error) {
-		close(started)
-		select {
-		case <-ctx.Done():
-			cancelled.Store(true)
-		case <-time.After(5 * time.Second):
-		}
-		time.Sleep(50 * time.Millisecond) // simulate removing an incomplete download
-		cleaned.Store(true)
+func TestHTTPHandlerCancelsCalls(t *testing.T) {
+	started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
+	handler, _ := HTTPHandler(New(executorFunc(func(ctx context.Context, _ string, _ app.Arguments) (string, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		cancelled <- struct{}{}
 		return "", ctx.Err()
 	})), token)
-	srv := httptest.NewServer(handler)
+	life, stop := context.WithCancel(t.Context())
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.BaseContext = func(net.Listener) context.Context { return life }
+	srv.Start()
 	t.Cleanup(srv.Close)
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(),
-		&mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
-	if err != nil {
-		t.Fatal(err)
+	t.Cleanup(stop) // a failed case must not leave Close waiting for its call
+
+	post := func(ctx context.Context, session, body string) (string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Session-Id", session)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		return resp.Header.Get("Mcp-Session-Id"), resp.Body.Close()
 	}
-	t.Cleanup(func() { _ = cs.Close() })
-	go func() {
-		_, _ = cs.CallTool(context.WithoutCancel(t.Context()), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
-	}()
-	<-started
-	stop()
-	wait()
-	if !cancelled.Load() || !cleaned.Load() {
-		t.Fatalf("cancelled=%v cleaned=%v: shutdown must cancel and drain in-flight calls", cancelled.Load(), cleaned.Load())
+	send := func(session, body string) string {
+		t.Helper()
+		id, err := post(t.Context(), session, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
 	}
+	call := func(ctx context.Context, session string) {
+		t.Helper()
+		go func() {
+			_, _ = post(ctx, session, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_folders","arguments":{}}}`)
+		}()
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("call did not start")
+		}
+	}
+	wantCancelled := func(by string) {
+		t.Helper()
+		select {
+		case <-cancelled:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not cancel the call", by)
+		}
+	}
+	const cancel = `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`
+
+	mine, other := send("", initialize), send("", initialize)
+	call(t.Context(), mine)
+	send(other, cancel)
+	select {
+	case <-cancelled:
+		t.Fatal("another session cancelled the call")
+	case <-time.After(100 * time.Millisecond):
+	}
+	send(mine, cancel)
+	wantCancelled("notification")
+
+	ctx, disconnect := context.WithCancel(t.Context())
+	call(ctx, other)
+	disconnect()
+	wantCancelled("disconnect")
 }
 
 func TestHTTPHandlerRejectsCallsAfterWait(t *testing.T) {
-	const token = "0123456789abcdef0123456789abcdef"
 	life, stop := context.WithCancel(t.Context())
 	var running, finished atomic.Int32
-	handler, wait := HTTPHandler(life, New(executorFunc(func(ctx context.Context, name string, _ app.Arguments) (string, error) {
+	handler, wait := HTTPHandler(New(executorFunc(func(ctx context.Context, name string, _ app.Arguments) (string, error) {
 		running.Add(1)
 		defer finished.Add(1)
 		<-ctx.Done()
 		return "", ctx.Err()
 	})), token)
-	srv := httptest.NewServer(handler)
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.BaseContext = func(net.Listener) context.Context { return life }
+	srv.Start()
 	t.Cleanup(srv.Close)
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(),
-		&mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
+	cs := connectHTTP(t, srv)
 	call := func() (*mcp.CallToolResult, error) {
-		return cs.CallTool(context.WithoutCancel(t.Context()), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
+		return cs.call(context.WithoutCancel(t.Context()), "list_folders", map[string]any{})
 	}
 	// Requests racing with shutdown must either be drained by wait or rejected, never both missed.
 	for range 20 {
@@ -168,11 +208,10 @@ func TestHTTPHandlerRejectsCallsAfterWait(t *testing.T) {
 }
 
 func TestHTTPHandlerBoundsRequestBodies(t *testing.T) {
-	const token = "0123456789abcdef0123456789abcdef"
 	old := bodyTimeout
 	bodyTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { bodyTimeout = old })
-	handler, _ := HTTPHandler(t.Context(), New(executorFunc(func(context.Context, string, app.Arguments) (string, error) {
+	handler, _ := HTTPHandler(New(executorFunc(func(context.Context, string, app.Arguments) (string, error) {
 		time.Sleep(3 * bodyTimeout) // outlives the body deadline
 		return "done", nil
 	})), token)
@@ -214,14 +253,9 @@ func TestHTTPHandlerBoundsRequestBodies(t *testing.T) {
 	})
 
 	t.Run("long call", func(t *testing.T) {
-		cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(),
-			&mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = cs.Close() })
-		r, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
-		if err != nil || r.IsError || r.Content[0].(*mcp.TextContent).Text != "done" {
+		cs := connectHTTP(t, srv)
+		r, err := cs.call(t.Context(), "list_folders", map[string]any{})
+		if err != nil || r.IsError || r.Content[0].(mcp.TextContent).Text != "done" {
 			t.Fatalf("long call: %+v, %v", r, err)
 		}
 	})

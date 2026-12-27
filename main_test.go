@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,10 @@ import (
 	"github.com/adlandh/telegram-mcp/internal/domain"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"go.uber.org/fx"
 )
 
@@ -86,11 +88,11 @@ func TestValidateProviders(t *testing.T) {
 	// Validate the production graph without running constructors or reading credentials.
 	t.Setenv("TELEGRAM_API_ID", "")
 	var client *telegram.Client
-	var server *mcp.Server
-	if err := fx.ValidateApp(providers(true), fx.Populate(&client, &server)); err != nil {
+	var mcpServer *server.MCPServer
+	if err := fx.ValidateApp(providers(true), fx.Populate(&client, &mcpServer)); err != nil {
 		t.Fatal(err)
 	}
-	if client != nil || server != nil {
+	if client != nil || mcpServer != nil {
 		t.Fatal("validation constructed runtime dependencies")
 	}
 }
@@ -105,12 +107,12 @@ func TestProviders(t *testing.T) {
 			sessionPath := testConfig(t)
 			var cfg config.Config
 			var client *telegram.Client
-			var server *mcp.Server
+			var mcpServer *server.MCPServer
 			constructed := false
 			opts := fx.Options(providers(serving), fx.Populate(&cfg, &client),
-				fx.Decorate(func(s *mcp.Server) *mcp.Server { constructed = true; return s }))
+				fx.Decorate(func(s *server.MCPServer) *server.MCPServer { constructed = true; return s }))
 			if serving {
-				opts = fx.Options(opts, fx.Populate(&server))
+				opts = fx.Options(opts, fx.Populate(&mcpServer))
 			}
 			if err := fx.New(opts).Err(); err != nil {
 				t.Fatal(err)
@@ -118,7 +120,7 @@ func TestProviders(t *testing.T) {
 			if client == nil || cfg.SessionPath != sessionPath {
 				t.Fatal("missing client or configuration")
 			}
-			if constructed != serving || (server != nil) != serving {
+			if constructed != serving || (mcpServer != nil) != serving {
 				t.Fatal("incorrect MCP construction for mode")
 			}
 			if n := len(clientOptions(cfg, tg.NewUpdateDispatcher(), serving).Middlewares); (n == 1) != serving {
@@ -181,18 +183,15 @@ func (l *brokenListener) Accept() (net.Conn, error) {
 	}
 }
 
-type bearer string
-
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+string(b))
-	return http.DefaultTransport.RoundTrip(r)
-}
-
 func TestServeHTTPDrainsCallsOnEveryExit(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef"
-	for name, want := range map[string]error{"listener error": errListenerBroken, "signal": context.Canceled} {
+	for name, want := range map[string]error{"listener error": errListenerBroken, "signal": context.Canceled, "cleanup outlives shutdown": context.DeadlineExceeded} {
 		t.Run(name, func(t *testing.T) {
+			if want == context.DeadlineExceeded {
+				old := shutdownTimeout
+				shutdownTimeout = 10 * time.Millisecond
+				t.Cleanup(func() { shutdownTimeout = old })
+			}
 			inner, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -200,7 +199,7 @@ func TestServeHTTPDrainsCallsOnEveryExit(t *testing.T) {
 			ln := &brokenListener{Listener: inner, broken: make(chan struct{})}
 			started := make(chan struct{})
 			var cancelled, cleaned atomic.Bool
-			server := mcpadapter.New(executorFunc(func(ctx context.Context, _ string, _ app.Arguments) (string, error) {
+			mcpServer := mcpadapter.New(executorFunc(func(ctx context.Context, _ string, _ app.Arguments) (string, error) {
 				close(started)
 				select {
 				case <-ctx.Done():
@@ -214,15 +213,17 @@ func TestServeHTTPDrainsCallsOnEveryExit(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- serveHTTP(ctx, ln, token, server) }()
-			cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(),
-				&mcp.StreamableClientTransport{Endpoint: "http://" + inner.Addr().String() + "/mcp", HTTPClient: &http.Client{Transport: bearer(token)}}, nil)
+			go func() { done <- serveHTTP(ctx, ln, token, mcpServer) }()
+			cs, err := client.NewStreamableHttpClient("http://"+inner.Addr().String()+"/mcp", transport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + token}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = cs.Close() })
+			if _, err := cs.Initialize(t.Context(), mcp.InitializeRequest{Params: mcp.InitializeParams{ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION}}); err != nil {
+				t.Fatal(err)
+			}
 			go func() {
-				_, _ = cs.CallTool(context.WithoutCancel(t.Context()), &mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}})
+				_, _ = cs.CallTool(context.WithoutCancel(t.Context()), mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "list_folders", Arguments: map[string]any{}}})
 			}()
 			<-started
 			if want == errListenerBroken {
