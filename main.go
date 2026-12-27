@@ -19,7 +19,7 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"go.uber.org/fx"
 )
 
@@ -206,7 +206,7 @@ func loginJob(m mode, cfg config.Config, client *telegram.Client, dispatcher tg.
 	}
 }
 
-func serveJob(m mode, cfg config.Config, client *telegram.Client, server *mcp.Server) job {
+func serveJob(m mode, cfg config.Config, client *telegram.Client, mcpServer *server.MCPServer) job {
 	return func(ctx context.Context) error {
 		statusCtx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 		status, err := client.Auth().Status(statusCtx)
@@ -222,7 +222,7 @@ func serveJob(m mode, cfg config.Config, client *telegram.Client, server *mcp.Se
 		}
 
 		if !m.http {
-			if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil {
+			if err = server.NewStdioServer(mcpServer).Listen(ctx, os.Stdin, os.Stdout); err != nil {
 				return fmt.Errorf("serve stdio: %w", err)
 			}
 
@@ -238,17 +238,21 @@ func serveJob(m mode, cfg config.Config, client *telegram.Client, server *mcp.Se
 
 		fmt.Fprintf(os.Stderr, "serving MCP on http://%s/mcp\n", ln.Addr())
 
-		return serveHTTP(ctx, ln, cfg.HTTPToken, server)
+		return serveHTTP(ctx, ln, cfg.HTTPToken, mcpServer)
 	}
 }
 
+// shutdownTimeout bounds waiting for connections, not for tool calls; tests shorten it.
+var shutdownTimeout = 5 * time.Second
+
 // serveHTTP serves until ctx ends or the listener fails. Either way it cancels in-flight tool calls
 // and drains them while the Telegram client is still running, so download cleanup completes.
-func serveHTTP(parent context.Context, ln net.Listener, token string, server *mcp.Server) error {
+func serveHTTP(parent context.Context, ln net.Listener, token string, mcpServer *server.MCPServer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
-	handler, waitCalls := mcpadapter.HTTPHandler(ctx, server, token)
+	// BaseContext below carries the cancellation to tool calls.
+	handler, waitCalls := mcpadapter.HTTPHandler(mcpServer, token)
 	srv := &http.Server{
 		// No ReadTimeout or WriteTimeout: they would cut off long tool calls and streams.
 		// HTTPHandler bounds request bodies itself.
@@ -267,7 +271,7 @@ func serveHTTP(parent context.Context, ln net.Listener, token string, server *mc
 
 	cancel()
 
-	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(parent), shutdownTimeout)
 	defer stop()
 
 	shutdownErr := srv.Shutdown(shutdownCtx)
