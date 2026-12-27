@@ -152,14 +152,14 @@ In HTTP mode, a running tool call SHALL be cancelled when the client closes the 
 
 ### Requirement: No standalone server event stream
 
-The HTTP endpoint SHALL NOT offer a standalone server-to-client event stream. An authenticated `GET` request to `/mcp` SHALL receive `405 Method Not Allowed`. Tool results SHALL be delivered in the response to the `POST` request that carried the call.
+The HTTP endpoint SHALL NOT offer a standalone server-to-client event stream. An authenticated `GET` request to `/mcp` that passes the `Host` check and the body limits of the bounded connection lifetime requirement SHALL receive `405 Method Not Allowed`. Tool results SHALL be delivered in the response to the `POST` request that carried the call.
 
 #### Scenario: GET is not supported
 
-- **WHEN** an authenticated client sends `GET /mcp` with `Accept: text/event-stream`
+- **WHEN** an authenticated client sends `GET /mcp` with `Accept: text/event-stream` and no request body
 - **THEN** the server responds `405`
 
 #### Scenario: Unauthenticated GET reveals nothing
 
-- **WHEN** a client sends `GET /mcp` without a valid bearer token
+- **WHEN** a client sends `GET /mcp` without a valid bearer token and with no request body
 - **THEN** the server responds `401`
